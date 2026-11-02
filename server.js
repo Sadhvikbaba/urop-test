@@ -13,7 +13,7 @@ let state = {
   statusMessage: "OK",
 };
 
-const server = http.createServer((req, res) => {
+const requestHandler = (req, res) => {
   const parsedUrl = url.parse(req.url, true);
   const pathname = parsedUrl.pathname;
 
@@ -88,6 +88,13 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    // Healthy probe endpoint
+    if (pathname === "/probe") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "healthy", statusCode: 200, anomaly: false, state }));
+      return;
+    }
+
     // Serve index.html
     if (pathname === "/" || pathname === "/index.html") {
       fs.readFile(INDEX_HTML, (err, content) => {
@@ -106,12 +113,18 @@ const server = http.createServer((req, res) => {
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "Route not found", status: 404 }));
   }, delay);
-});
+};
 
-server.listen(PORT, () => {
-  console.log(`========================================================`);
-  console.log(`🚀 Anomaly & Chaos Test Server running on http://localhost:${PORT}`);
-  console.log(`📂 Open http://localhost:${PORT} in your browser to interact.`);
-  console.log(`🎯 Add http://localhost:${PORT} to targets.json for Blackbox probes.`);
-  console.log(`========================================================`);
-});
+const server = http.createServer(requestHandler);
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`========================================================`);
+    console.log(`🚀 Anomaly & Chaos Test Server running on http://localhost:${PORT}`);
+    console.log(`📂 Open http://localhost:${PORT} in your browser to interact.`);
+    console.log(`🎯 Add http://localhost:${PORT} to targets.json for Blackbox probes.`);
+    console.log(`========================================================`);
+  });
+}
+
+module.exports = requestHandler;

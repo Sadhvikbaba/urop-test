@@ -475,13 +475,18 @@
     </header>
 
     <!-- Real-time Status Bar -->
-    <div class="status-bar">
-      <div class="server-status">
+    <div class="status-bar" style="flex-wrap: wrap; gap: 1rem;">
+      <div class="server-status" style="display: flex; align-items: center; gap: 0.75rem;">
         <span class="status-pill" id="health-pill">
           ● Status: Normal (200 OK)
         </span>
+        <div style="display: flex; align-items: center; gap: 0.5rem; background: rgba(0,0,0,0.3); padding: 0.35rem 0.75rem; border-radius: 8px; border: 1px solid var(--border-color);">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Monitored Target:</span>
+          <input id="target-input" type="text" value="https://code-fudji.vercel.app/" style="background: transparent; border: none; color: #818cf8; font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; width: 260px; outline: none;" placeholder="Target URL" />
+        </div>
       </div>
       <div class="metrics-pills">
+        <div class="metric-item">ML Anomaly Score: <span id="ml-score" style="color: #10b981; font-weight: bold;">0.00</span></div>
         <div class="metric-item">Active Mode: <span id="current-mode">Standard 200 OK</span></div>
         <div class="metric-item">Injected Latency: <span id="current-delay">0 ms</span></div>
         <div class="metric-item">Errors Fired: <span id="error-counter">0</span></div>
@@ -639,6 +644,12 @@
 
   <script>
     let totalErrors = 0;
+    const FASTAPI_URL = "http://localhost:8000";
+
+    function getTargetUrl() {
+      const el = document.getElementById('target-input');
+      return (el && el.value.trim()) ? el.value.trim() : "https://code-fudji.vercel.app/";
+    }
 
     // Helper: Logging to in-page terminal
     function logToTerminal(message, type = 'info') {
@@ -662,6 +673,39 @@
       document.getElementById('error-counter').innerText = totalErrors;
     }
 
+    // Core Telemetry Dispatcher to Sweeyam ML Engine
+    async function sendTelemetry(eventType, data = {}) {
+      const target = getTargetUrl();
+      try {
+        const resp = await fetch(`${FASTAPI_URL}/telemetry/report`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            target: target,
+            event_type: eventType,
+            ...data
+          })
+        });
+
+        if (resp.ok) {
+          const res = await resp.json();
+          const scoreEl = document.getElementById('ml-score');
+          if (scoreEl) {
+            scoreEl.innerText = res.fused_anomaly_score.toFixed(2);
+            scoreEl.style.color = res.needs_repair ? "#ef4444" : "#10b981";
+          }
+          if (res.needs_repair) {
+            logToTerminal(`[ML ENGINE ALERT] Anomaly Detected! Score: ${res.fused_anomaly_score.toFixed(2)} | Target: ${target}`, 'error');
+            logToTerminal(`[ML DIAGNOSIS] ${res.reasons}`, 'warn');
+          } else {
+            logToTerminal(`[ML ENGINE] Target: ${target} | Status: Healthy (Score: ${res.fused_anomaly_score.toFixed(2)})`, 'info');
+          }
+        }
+      } catch (err) {
+        logToTerminal(`Note: FastAPI ML engine (${FASTAPI_URL}) not reachable: ${err.message}`, 'info');
+      }
+    }
+
     // 1. HTTP Status State Injector
     async function triggerHttpStatus(code, desc) {
       updateCounters();
@@ -674,12 +718,15 @@
       pill.innerHTML = `⚠️ State: HTTP ${code} (${desc.split(' ')[0]})`;
       mode.innerText = `HTTP ${code}`;
 
-      // Notify test server if running
+      // Notify FastAPI ML Engine directly
+      await sendTelemetry('status', { code: code, message: desc });
+
+      // Notify local test server if running
       try {
         await fetch(`/api/chaos/status?code=${code}&message=${encodeURIComponent(desc)}`, { method: 'POST' });
-        logToTerminal(`Server endpoint state updated: Returning HTTP ${code} to Blackbox probes`, 'warn');
+        logToTerminal(`Companion server state updated: Returning HTTP ${code} to Blackbox probes`, 'warn');
       } catch (err) {
-        logToTerminal(`Local simulation mode (Backend API not connected on /api/chaos): ${err.message}`, 'info');
+        // Expected when running on Vercel or without local node server.js
       }
     }
 
@@ -689,12 +736,13 @@
       logToTerminal(`[LATENCY] Injected ${ms}ms delay: ${desc}`, 'warn');
       document.getElementById('current-delay').innerText = `${ms} ms`;
       
+      // Notify FastAPI ML Engine directly
+      await sendTelemetry('latency', { latency_ms: ms, message: desc });
+
       try {
         await fetch(`/api/chaos/latency?ms=${ms}`, { method: 'POST' });
-        logToTerminal(`Server probe delay set to ${ms}ms. Prometheus probe will detect latency outlier.`, 'warn');
-      } catch (err) {
-        logToTerminal(`Simulated client-side latency: ${ms}ms`, 'info');
-      }
+        logToTerminal(`Companion server probe delay set to ${ms}ms.`, 'warn');
+      } catch (err) {}
     }
 
     // 3. Reset Server State
@@ -707,6 +755,9 @@
       document.getElementById('current-delay').innerText = `0 ms`;
       logToTerminal(`[RESET] Server restored to healthy 200 OK with 0ms latency.`, 'success');
 
+      // Notify FastAPI ML Engine
+      await sendTelemetry('reset', {});
+
       try {
         await fetch(`/api/chaos/reset`, { method: 'POST' });
       } catch (err) {}
@@ -716,9 +767,12 @@
     async function emitLokiLog(logMessage) {
       updateCounters();
       logToTerminal(`[LOKI EMIT] "${logMessage}"`, 'error');
+
+      // Notify FastAPI ML Engine directly
+      await sendTelemetry('log', { message: logMessage });
+
       try {
         await fetch(`/api/chaos/log?msg=${encodeURIComponent(logMessage)}`, { method: 'POST' });
-        logToTerminal(`Log string pushed to server stdout for Loki/Promtail ingestion.`, 'info');
       } catch (err) {
         console.error(logMessage);
       }
@@ -728,6 +782,9 @@
     function triggerTypeError() {
       updateCounters();
       logToTerminal(`[RUNTIME ERROR] Triggering TypeError (reading property of null)...`, 'error');
+      const err = "Uncaught TypeError: Cannot read properties of null (reading 'triggerFatalCrash')";
+      sendTelemetry('runtime_error', { error_trace: err });
+
       setTimeout(() => {
         const nullObject = null;
         nullObject.triggerFatalCrash();
@@ -737,6 +794,9 @@
     function triggerReferenceError() {
       updateCounters();
       logToTerminal(`[RUNTIME ERROR] Triggering ReferenceError (calling non-existent function)...`, 'error');
+      const err = "Uncaught ReferenceError: nonExistentFunctionCall is not defined";
+      sendTelemetry('runtime_error', { error_trace: err });
+
       setTimeout(() => {
         nonExistentFunctionCall();
       }, 50);
@@ -745,22 +805,29 @@
     function triggerUnhandledPromise() {
       updateCounters();
       logToTerminal(`[RUNTIME ERROR] Triggering UnhandledPromiseRejection (Database connection refused)...`, 'warn');
-      Promise.reject(new Error("UnhandledPromiseRejection: database connection refused at 10.0.0.4:5432"));
+      const err = "UnhandledPromiseRejection: database connection refused at 10.0.0.4:5432";
+      sendTelemetry('runtime_error', { error_trace: err });
+
+      Promise.reject(new Error(err));
     }
 
     function triggerSyntaxEval() {
       updateCounters();
       logToTerminal(`[RUNTIME ERROR] Triggering SyntaxError in dynamic evaluator...`, 'error');
+      const err = "Uncaught SyntaxError: Unexpected token '%'";
+      sendTelemetry('runtime_error', { error_trace: err });
+
       try {
         eval("const invalid = %%%;");
       } catch (e) {
-        logToTerminal(`Caught SyntaxError: ${e.message}`, 'error');
         throw e;
       }
     }
 
     function triggerClientLock() {
       logToTerminal(`[CPU SPIKE] Locking main JavaScript thread for 1.5 seconds...`, 'warn');
+      sendTelemetry('latency', { latency_ms: 1500, message: "Thread locked in synchronous computation" });
+
       const start = Date.now();
       while (Date.now() - start < 1500) {
         // Synchronous loop blocking thread
@@ -768,13 +835,17 @@
       logToTerminal(`[CPU SPIKE] Thread released after 1500ms.`, 'info');
     }
 
-    // Global Error Listeners to capture & mirror errors to UI
+    // Global Error Listeners to capture & mirror errors to UI and FastAPI
     window.addEventListener('error', (event) => {
-      logToTerminal(`[UNCAUGHT EXCEPTION] ${event.message} at ${event.filename || 'inline'}:${event.lineno}`, 'error');
+      const msg = `[UNCAUGHT EXCEPTION] ${event.message} at ${event.filename || 'inline'}:${event.lineno}`;
+      logToTerminal(msg, 'error');
+      sendTelemetry('runtime_error', { error_trace: msg });
     });
 
     window.addEventListener('unhandledrejection', (event) => {
-      logToTerminal(`[UNHANDLED REJECTION] ${event.reason}`, 'warn');
+      const msg = `[UNHANDLED REJECTION] ${event.reason}`;
+      logToTerminal(msg, 'warn');
+      sendTelemetry('runtime_error', { error_trace: msg });
     });
   </script>
 </body>
