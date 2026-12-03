@@ -42,10 +42,11 @@ const requestHandler = (req, res) => {
   }
 
   if (req.method === "POST" && pathname === "/api/chaos/latency") {
-    const ms = parseInt(parsedUrl.query.ms || "0", 10);
-    state.latencyMs = ms;
+    const requestedMs = parseInt(parsedUrl.query.ms || "0", 10);
+    // Cap latency to prevent severe latency outliers (>3.0s)
+    state.latencyMs = Math.min(Math.max(0, requestedMs), 1000);
 
-    console.warn(`[CHAOS ALERT] Injected latency delay set to ${ms}ms`);
+    console.warn(`[CHAOS ALERT] Injected latency delay set to ${state.latencyMs}ms`);
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true, state }));
     return;
@@ -65,25 +66,17 @@ const requestHandler = (req, res) => {
   if (req.method === "POST" && pathname === "/api/chaos/log") {
     const logMsg = parsedUrl.query.msg || "Simulated Error Log";
     console.error(`[CRITICAL ERROR] ${logMsg}`);
-    console.error(`Traceback (most recent call last):\n  File "app.py", line 42, in handle_request\n  TypeError: Cannot read property of undefined`);
 
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true, logged: logMsg }));
     return;
   }
 
-  // Ensure probes are always healthy and bypass chaos latency/status injections
-  if (pathname === "/probe") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "healthy", statusCode: 200, anomaly: false, state }));
-    return;
-  }
-
   // Main endpoint (probed by Blackbox exporter and viewed in browser)
-  const delay = state.latencyMs;
+  const delay = Math.min(state.latencyMs, 1000);
   setTimeout(() => {
-    // If the server is in error mode and this is a root request
-    if (state.statusCode !== 200 && pathname === "/") {
+    // If the server is in error mode and this is a probe or root request
+    if (state.statusCode !== 200 && (pathname === "/" || pathname === "/probe")) {
       res.writeHead(state.statusCode, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -92,6 +85,13 @@ const requestHandler = (req, res) => {
           anomaly: true,
         })
       );
+      return;
+    }
+
+    // Healthy probe endpoint
+    if (pathname === "/probe") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "healthy", statusCode: 200, anomaly: false, state }));
       return;
     }
 
