@@ -72,11 +72,18 @@ const requestHandler = (req, res) => {
     return;
   }
 
+  // Ensure probes are always healthy and bypass chaos latency/status injections
+  if (pathname === "/probe") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ status: "healthy", statusCode: 200, anomaly: false, state }));
+    return;
+  }
+
   // Main endpoint (probed by Blackbox exporter and viewed in browser)
   const delay = state.latencyMs;
   setTimeout(() => {
-    // If the server is in error mode and this is a probe or root request
-    if (state.statusCode !== 200 && (pathname === "/" || pathname === "/probe")) {
+    // If the server is in error mode and this is a root request
+    if (state.statusCode !== 200 && pathname === "/") {
       res.writeHead(state.statusCode, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -85,13 +92,6 @@ const requestHandler = (req, res) => {
           anomaly: true,
         })
       );
-      return;
-    }
-
-    // Healthy probe endpoint
-    if (pathname === "/probe") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "healthy", statusCode: 200, anomaly: false, state }));
       return;
     }
 
